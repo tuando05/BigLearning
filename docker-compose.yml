@@ -1,0 +1,304 @@
+name: biglearning
+
+# =====================================================================
+#  KIẾN TRÚC: HDFS (lưu trữ) -> NiFi/Postgres (thu thập) -> Spark + Hive
+#            (xử lý) -> Airflow (điều phối) -> (serving: Phase 4)
+#  Biến cấu hình: xem .env.example (copy thành .env trước khi chạy)
+# =====================================================================
+
+services:
+  # ================= 1. LƯU TRỮ (HDFS) =================
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    restart: unless-stopped
+    ports:
+      - "${NAMENODE_WEB_PORT:-9870}:9870"
+      - "${HDFS_PORT:-9000}:9000"
+    volumes:
+      - hadoop_namenode:/hadoop/dfs/name
+    env_file:
+      - ./hadoop.env
+    environment:
+      CLUSTER_NAME: ${CLUSTER_NAME:-ecommerce-cluster}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9870/ > /dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    mem_limit: 1500m
+    networks:
+      - bigdata-net
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode
+    restart: unless-stopped
+    ports:
+      - "${DATANODE_WEB_PORT:-9864}:9864"
+    volumes:
+      - hadoop_datanode:/hadoop/dfs/data
+    environment:
+      SERVICE_PRECONDITION: "namenode:9870"
+    env_file:
+      - ./hadoop.env
+    depends_on:
+      namenode:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9864/ > /dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    mem_limit: 1500m
+    networks:
+      - bigdata-net
+
+  # ================= 2. THU THẬP (POSTGRES & NIFI) =================
+  postgres-db:
+    image: postgres:15-alpine
+    container_name: postgres-db
+    restart: unless-stopped
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-adminpassword}
+      POSTGRES_DB: ${POSTGRES_DB:-ecommerce}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./data:/data
+      # Các file .sql trong thư mục này chỉ chạy khi volume còn trống (lần init đầu tiên).
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    mem_limit: 768m
+    networks:
+      - bigdata-net
+
+  nifi:
+    image: apache/nifi:1.25.0
+    container_name: nifi
+    restart: unless-stopped
+    ports:
+      - "${NIFI_PORT:-8443}:8443"
+    environment:
+      NIFI_WEB_HTTPS_PORT: 8443
+      SINGLE_USER_CREDENTIALS_USERNAME: ${NIFI_USERNAME:-admin}
+      SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:-adminpassword123}
+      NIFI_JVM_HEAP_INIT: 512m
+      NIFI_JVM_HEAP_MAX: 1g
+      HADOOP_CONF_DIR: /opt/nifi/hadoop-conf
+    volumes:
+      # Dữ liệu đầu vào (GetFile/ListFile)
+      - ./data:/opt/nifi/data-input
+      # Cấu hình Hadoop client (PutHDFS) -- đúng tên thư mục hadoop_conf
+      - ./hadoop_conf:/opt/nifi/hadoop-conf:ro
+      # Persist flow + repository để recreate container không mất flow
+      - nifi_conf:/opt/nifi/nifi-current/conf
+      - nifi_db:/opt/nifi/nifi-current/database_repository
+      - nifi_content:/opt/nifi/nifi-current/content_repository
+      - nifi_provenance:/opt/nifi/nifi-current/provenance_repository
+      - nifi_state:/opt/nifi/nifi-current/state
+    depends_on:
+      namenode:
+        condition: service_healthy
+    healthcheck:
+      # NiFi bind web server vào hostname container (không phải localhost), nên dùng $(hostname)
+      test: ["CMD-SHELL", "curl -fk https://$(hostname):8443/nifi-api/access/config -o /dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+    mem_limit: 2g
+    networks:
+      - bigdata-net
+
+  # ================= 3. XỬ LÝ (HIVE & SPARK) =================
+  hive-metastore-postgresql:
+    image: bde2020/hive-metastore-postgresql:2.3.0
+    container_name: hive-metastore-postgresql
+    restart: unless-stopped
+    volumes:
+      # Bền hóa schema metastore qua các lần down/up (trước đây dùng anonymous volume)
+      - hive_metastore_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hive -d metastore"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    mem_limit: 512m
+    networks:
+      - bigdata-net
+
+  hive-metastore:
+    image: bde2020/hive:2.3.2-postgresql-metastore
+    container_name: hive-metastore
+    restart: unless-stopped
+    command: /opt/hive/bin/hive --service metastore
+    environment:
+      SERVICE_PRECONDITION: "namenode:9870 datanode:9864 hive-metastore-postgresql:5432"
+      # Lưu ý: image bde2020/hive đọc biến HIVE_SITE_CONF_* để ghi vào hive-site.xml.
+      # Dùng HIVE_CORE_CONF_* sẽ KHÔNG có tác dụng -> metastore rơi về Derby.
+      HIVE_SITE_CONF_javax_jdo_option_ConnectionURL: "jdbc:postgresql://hive-metastore-postgresql/metastore"
+      HIVE_SITE_CONF_javax_jdo_option_ConnectionDriverName: "org.postgresql.Driver"
+      HIVE_SITE_CONF_javax_jdo_option_ConnectionUserName: "hive"
+      HIVE_SITE_CONF_javax_jdo_option_ConnectionPassword: "hive"
+      HIVE_SITE_CONF_hive_metastore_warehouse_dir: "hdfs://namenode:9000/user/hive/warehouse"
+    env_file:
+      - ./hadoop.env
+    ports:
+      - "${HIVE_METASTORE_PORT:-9083}:9083"
+    depends_on:
+      namenode:
+        condition: service_healthy
+      datanode:
+        condition: service_healthy
+      hive-metastore-postgresql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/9083' || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 12
+      start_period: 90s
+    mem_limit: 1g
+    networks:
+      - bigdata-net
+
+  hive-server:
+    image: bde2020/hive:2.3.2-postgresql-metastore
+    container_name: hive-server
+    restart: unless-stopped
+    environment:
+      SERVICE_PRECONDITION: "hive-metastore:9083"
+      # Lưu ý: image bde2020/hive đọc biến HIVE_SITE_CONF_* để ghi vào hive-site.xml.
+      # Dùng HIVE_CORE_CONF_* sẽ KHÔNG có tác dụng -> metastore rơi về Derby.
+      HIVE_SITE_CONF_javax_jdo_option_ConnectionURL: "jdbc:postgresql://hive-metastore-postgresql/metastore"
+      HIVE_SITE_CONF_javax_jdo_option_ConnectionDriverName: "org.postgresql.Driver"
+      HIVE_SITE_CONF_javax_jdo_option_ConnectionUserName: "hive"
+      HIVE_SITE_CONF_javax_jdo_option_ConnectionPassword: "hive"
+      HIVE_SITE_CONF_hive_metastore_warehouse_dir: "hdfs://namenode:9000/user/hive/warehouse"
+    env_file:
+      - ./hadoop.env
+    ports:
+      - "${HIVE_SERVER_PORT:-10000}:10000"
+      - "${HIVE_WEB_PORT:-10002}:10002"
+    volumes:
+      - ./scripts:/scripts
+    depends_on:
+      hive-metastore:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/10000' || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 12
+      start_period: 90s
+    mem_limit: 1g
+    networks:
+      - bigdata-net
+
+  spark-master:
+    image: apache/spark:3.5.3
+    container_name: spark-master
+    restart: unless-stopped
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+    ports:
+      - "${SPARK_MASTER_WEB_PORT:-8081}:8080"
+      - "${SPARK_MASTER_PORT:-7077}:7077"
+    environment:
+      # Thư mục chứa core-site.xml / hdfs-site.xml (KHÔNG mount đè /opt/spark/conf)
+      HADOOP_CONF_DIR: /opt/spark/hadoop-conf
+    volumes:
+      - ./scripts:/scripts
+      - ./spark:/opt/spark-apps
+      - ./hadoop_conf:/opt/spark/hadoop-conf:ro
+    depends_on:
+      namenode:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080' || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    mem_limit: 1g
+    networks:
+      - bigdata-net
+
+  # Không đặt container_name để có thể scale: docker compose up -d --scale spark-worker=2
+  spark-worker:
+    image: apache/spark:3.5.3
+    restart: unless-stopped
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2G}
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      HADOOP_CONF_DIR: /opt/spark/hadoop-conf
+    volumes:
+      - ./scripts:/scripts
+      - ./spark:/opt/spark-apps
+      - ./hadoop_conf:/opt/spark/hadoop-conf:ro
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    mem_limit: ${SPARK_WORKER_MEM_LIMIT:-3g}
+    networks:
+      - bigdata-net
+
+  # ================= 4. ĐIỀU PHỐI (AIRFLOW) =================
+  # Lưu ý: Phase 0 vẫn dùng SequentialExecutor + standalone để giữ thay đổi nhỏ.
+  # Phase 3 sẽ tách webserver/scheduler + LocalExecutor và thêm Spark client.
+  airflow:
+    image: apache/airflow:2.9.3-python3.11
+    container_name: airflow
+    restart: unless-stopped
+    command: standalone
+    ports:
+      - "${AIRFLOW_PORT:-8080}:8080"
+    environment:
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_USERNAME:-admin}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_PASSWORD:-admin}
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./scripts:/opt/airflow/scripts
+      - airflow_logs:/opt/airflow/logs
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+    mem_limit: 2g
+    networks:
+      - bigdata-net
+
+volumes:
+  hadoop_namenode:
+  hadoop_datanode:
+  postgres_data:
+  hive_metastore_data:
+  nifi_conf:
+  nifi_db:
+  nifi_content:
+  nifi_provenance:
+  nifi_state:
+  airflow_logs:
+
+networks:
+  bigdata-net:
+    driver: bridge

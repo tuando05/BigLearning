@@ -1,0 +1,29 @@
+# Dữ liệu lớn KHÔNG commit
+data/*.csv
+data/*.log
+data/logs/
+data/*.jar
+!data/.gitkeep
+
+# Bí mật / cấu hình cục bộ
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Log / output tạm
+*.log
+!data/logs/.gitkeep
+/tmp/
