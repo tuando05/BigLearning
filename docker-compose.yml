@@ -2,7 +2,7 @@ name: biglearning
 
 # =====================================================================
 #  KIẾN TRÚC: HDFS (lưu trữ) -> NiFi/Postgres (thu thập) -> Spark + Hive
-#            (xử lý) -> Airflow (điều phối) -> (serving: Phase 4)
+#            (xử lý & catalog) -> Airflow (điều phối)
 #  Biến cấu hình: xem .env.example (copy thành .env trước khi chạy)
 # =====================================================================
 
@@ -17,6 +17,7 @@ services:
       - "${HDFS_PORT:-9000}:9000"
     volumes:
       - hadoop_namenode:/hadoop/dfs/name
+      - ./scripts:/scripts:ro
     env_file:
       - ./hadoop.env
     environment:
@@ -93,7 +94,7 @@ services:
       SINGLE_USER_CREDENTIALS_USERNAME: ${NIFI_USERNAME:-admin}
       SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:-adminpassword123}
       NIFI_JVM_HEAP_INIT: 512m
-      NIFI_JVM_HEAP_MAX: 1g
+      NIFI_JVM_HEAP_MAX: ${NIFI_JVM_HEAP_MAX:-1g}
       HADOOP_CONF_DIR: /opt/nifi/hadoop-conf
     volumes:
       # Dữ liệu đầu vào (GetFile/ListFile)
@@ -256,7 +257,7 @@ services:
 
   # ================= 4. ĐIỀU PHỐI (AIRFLOW) =================
   # Lưu ý: Phase 0 vẫn dùng SequentialExecutor + standalone để giữ thay đổi nhỏ.
-  # Phase 3 sẽ tách webserver/scheduler + LocalExecutor và thêm Spark client.
+  # Phase 3 sẽ chuyển sang LocalExecutor + metadata DB riêng và thêm Docker CLI/provider gọi spark-submit.
   airflow:
     image: apache/airflow:2.9.3-python3.11
     container_name: airflow

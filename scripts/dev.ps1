@@ -10,7 +10,7 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("up", "down", "reset", "ps", "health", "logs", "config", "hdfs", "psql", "spark", "urls")]
+    [ValidateSet("up", "down", "reset", "ps", "health", "logs", "config", "hdfs", "psql", "spark", "urls", "init-hdfs", "init-pg", "setup-nifi", "verify", "beeline", "stats")]
     [string]$Action = "up",
 
     # Tên service khi dùng action "logs" (vd: namenode, nifi, airflow)
@@ -115,6 +115,24 @@ try {
             Write-Host "Hive UI       : http://localhost:$hivePort"
             Write-Host "Airflow       : http://localhost:$airflowPort"
             Write-Host "PostgreSQL    : localhost:$pgPort (db: $pgDb, user: $pgUser)"
+        }
+        "init-hdfs" {
+            docker compose exec -T namenode bash /scripts/init_hdfs.sh
+        }
+        "init-pg" {
+            Get-Content "postgres\init\01_schema.sql" -Raw | docker compose exec -T postgres-db psql -U $pgUser -d $pgDb -v ON_ERROR_STOP=1
+        }
+        "setup-nifi" {
+            python scripts\setup_nifi_flow.py --start
+        }
+        "verify" {
+            python scripts\verify_storage.py
+        }
+        "beeline" {
+            docker compose exec hive-server beeline -u jdbc:hive2://localhost:10000
+        }
+        "stats" {
+            docker stats --no-stream
         }
     }
 }

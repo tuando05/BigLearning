@@ -1,8 +1,8 @@
-# Dữ liệu lớn KHÔNG commit
+# Dữ liệu lớn & file nhị phân KHÔNG commit
 data/*.csv
 data/*.log
 data/logs/
-data/*.jar
+*.jar
 !data/.gitkeep
 
 # Bí mật / cấu hình cục bộ

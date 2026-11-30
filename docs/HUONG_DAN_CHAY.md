@@ -2,7 +2,7 @@
 
 > Dành cho người clone project về máy và muốn chạy lại từ đầu.
 > Trạng thái hiện tại: **Phase 0 đã hoàn thành và verify** — hạ tầng chạy được,
-> Spark ghi/đọc HDFS và Hive Metastore OK. Các Phase 1–5 sẽ bổ sung pipeline dữ liệu.
+> Spark ghi/đọc HDFS và Hive Metastore OK. Các Phase 1–4 sẽ triển khai lưu trữ, xử lý phân tán, điều phối và kiểm thử vận hành.
 
 ---
 
@@ -432,14 +432,13 @@ docker stats
 
 | Phase | Nội dung | Trạng thái |
 |---|---|---|
-| 0 | Hạ tầng, healthcheck, volume, tài liệu | ✅ Đã verify 23/11/2026 |
-| 1 | Init HDFS + schema Postgres + flow NiFi + đối soát | ⬜ Tiếp theo |
-| 2 | Spark bronze → silver → gold + Hive | ⬜ |
-| 3 | Airflow DAG + data quality | ⬜ |
-| 4 | Dashboard Superset/Metabase | ⬜ |
-| 5 | Sơ đồ, test dựng lại, đo hiệu năng | ⬜ |
+| 0 | Hạ tầng Docker Compose, healthcheck, volume, tài liệu khung | ✅ Đã verify 23/11/2026 |
+| 1 | Lưu trữ phân tán HDFS + schema Postgres + flow NiFi + đối soát (`verify_storage.py`) | ⬜ Tiếp theo |
+| 2 | Xử lý phân tán Spark (Parquet Snappy + JDBC Postgres) + Catalog Hive (`bigdata.*`) | ⬜ |
+| 3 | Điều phối Airflow (`LocalExecutor`, DAG `bigdata_ops_pipeline`, retry, audit) | ⬜ |
+| 4 | Kiểm thử vận hành (`down -v`, fault-tolerance), benchmark & hồ sơ kiến trúc | ⬜ |
 
-Sau Phase 1, để chạy pipeline dữ liệu thật, quy trình sẽ là:
+Sau Phase 1–2, để chạy hệ thống với dữ liệu workload thật, quy trình sẽ là:
 
 ```powershell
 # 1. Khởi động hạ tầng
@@ -448,10 +447,10 @@ docker compose up -d
 # 2. Chạy flow NiFi (import template trong nifi/templates/)
 #    hoặc kích hoạt DAG Airflow khi Phase 3 hoàn thành
 # 3. Kiểm tra dữ liệu trên HDFS
-docker compose exec namenode hdfs dfs -ls -R /raw
+docker compose exec namenode hdfs dfs -ls -R /raw /warehouse
 
-# 4. Truy vấn kết quả
-docker compose exec hive-server beeline -u jdbc:hive2://localhost:10000 -e "show databases;"
+# 4. Truy vấn bảng Hive qua HiveServer2
+docker compose exec hive-server beeline -u jdbc:hive2://localhost:10000 -e "show databases; show tables in bigdata;"
 ```
 
 ---
@@ -461,10 +460,11 @@ docker compose exec hive-server beeline -u jdbc:hive2://localhost:10000 -e "show
 | File | Nội dung |
 |---|---|
 | [`README.md`](../README.md) | Tổng quan, quickstart, kết quả verify |
-| [`docs/KE_HOACH_XAY_DUNG.md`](KE_HOACH_XAY_DUNG.md) | Kế hoạch 5–6 ngày, task & tiêu chí nghiệm thu |
-| [`docs/architecture.md`](architecture.md) | Kiến trúc, luồng dữ liệu, quyết định thiết kế |
+| [`docs/KE_HOACH_XAY_DUNG.md`](KE_HOACH_XAY_DUNG.md) | Kế hoạch triển khai & vận hành (Phase 0–4) |
+| [`docs/PHAN_CHIA_CONG_VIEC.md`](PHAN_CHIA_CONG_VIEC.md) | Phân công 5 thành viên theo 5 mảng công việc chính |
+| [`docs/architecture.md`](architecture.md) | Kiến trúc công cụ, luồng vận hành, nguyên tắc thiết kế |
 | [`docs/runbook.md`](runbook.md) | Vận hành, sự cố nâng cao, backup |
-| [`docs/data_dictionary.md`](data_dictionary.md) | Mô tả cột và mô hình dữ liệu |
+| [`docs/data_dictionary.md`](data_dictionary.md) | Đặc tả workload kiểm tải & cấu trúc lưu trữ kỹ thuật |
 
 Nếu vẫn lỗi, thu thập thông tin sau rồi gửi lại:
 

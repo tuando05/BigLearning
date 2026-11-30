@@ -1,12 +1,12 @@
-# BigLearning — E-commerce Clickstream & Orders Pipeline
+# BigLearning — Nền tảng Lưu trữ, Xử lý Phân tán & Vận hành Big Data
 
-Dự án Big Data end-to-end: thu thập hành vi người dùng và đơn hàng thương mại điện tử,
-xử lý theo kiến trúc **Medallion (bronze → silver → gold)** trên Hadoop/Spark,
-điều phối bằng Airflow và trực quan hóa bằng dashboard.
+Dự án triển khai hệ thống Big Data end-to-end trên Docker Compose, tập trung vào **kiến trúc tích hợp công cụ, lưu trữ phân tán, xử lý song song và vận hành tự động** với bộ công cụ: **HDFS, Apache NiFi, PostgreSQL, Apache Spark, Apache Hive và Apache Airflow**.
 
+> Dữ liệu thương mại điện tử (`2019-Oct.csv` ~3.45 GB clickstream + `orders.csv` ~80 MB) được sử dụng làm **workload kiểm tải thực tế** để kiểm chứng lưu trữ, nén Parquet, đồng bộ JDBC, điều phối và benchmark hệ thống.
+>
 > **Mới bắt đầu?** Đọc [`docs/HUONG_DAN_CHAY.md`](docs/HUONG_DAN_CHAY.md) — hướng dẫn chạy từng bước.
-> Tài liệu kế hoạch đầy đủ: [`docs/KE_HOACH_XAY_DUNG.md`](docs/KE_HOACH_XAY_DUNG.md)
-> Kiến trúc: [`docs/architecture.md`](docs/architecture.md) · Vận hành: [`docs/runbook.md`](docs/runbook.md) · Từ điển dữ liệu: [`docs/data_dictionary.md`](docs/data_dictionary.md)
+> Kế hoạch triển khai: [`docs/KE_HOACH_XAY_DUNG.md`](docs/KE_HOACH_XAY_DUNG.md) · Phân công nhóm: [`docs/PHAN_CHIA_CONG_VIEC.md`](docs/PHAN_CHIA_CONG_VIEC.md)
+> Kiến trúc: [`docs/architecture.md`](docs/architecture.md) · Vận hành: [`docs/runbook.md`](docs/runbook.md) · Đặc tả lưu trữ: [`docs/data_dictionary.md`](docs/data_dictionary.md)
 
 ---
 
@@ -14,48 +14,47 @@ xử lý theo kiến trúc **Medallion (bronze → silver → gold)** trên Hado
 
 | Phase | Nội dung | Trạng thái |
 |---|---|---|
-| 0 | Sửa nền tảng compose, healthcheck, volume, git, tài liệu khung | ✅ Hoàn thành & đã verify 23/11/2026 |
-| 1 | Init HDFS + schema Postgres + flow NiFi + đối soát | ⬜ Chưa làm |
-| 2 | Spark bronze/silver/gold + Hive + publish Postgres | ⬜ Chưa làm |
-| 3 | Airflow DAG + data quality | ⬜ Chưa làm |
-| 4 | Dashboard (Superset/Metabase) | ⬜ Chưa làm |
-| 5 | Sơ đồ, test dựng lại, đo hiệu năng | ⬜ Chưa làm |
+| 0 | Nền tảng Docker Compose, healthcheck, volume, git, tài liệu khung | ✅ Hoàn thành & đã verify 23/11/2026 |
+| 1 | Lưu trữ phân tán HDFS + schema Postgres + flow NiFi + đối soát (`verify_storage.py`) | ⬜ Chưa làm |
+| 2 | Xử lý phân tán Spark (Parquet Snappy + JDBC Postgres) + Catalog Hive (`bigdata.*`) | ⬜ Chưa làm |
+| 3 | Điều phối vận hành Airflow (`LocalExecutor`, DAG `bigdata_ops_pipeline`, retry, audit) | ⬜ Chưa làm |
+| 4 | Kiểm thử vận hành (`down -v`, fault-tolerance), benchmark (CSV vs Parquet, scale worker) & hồ sơ kiến trúc | ⬜ Chưa làm |
 
 ---
 
-## 2. Kiến trúc tóm tắt
+## 2. Kiến trúc tóm tắt (5 tầng công cụ & vận hành)
 
 ```
-Nguồn (log clickstream 3.45 GB + orders.csv)
+Workload kiểm tải (clickstream_*.log ~3.45 GB + orders.csv ~80 MB)
         │
-        ├── Apache NiFi ──► HDFS /raw/clickstream
-        └── PostgreSQL  ──► bảng orders_raw
-                                  │
-                    HDFS (namenode:9000)
-                                  │
-              Apache Spark 3.5.3 (master + worker)
-              bronze → silver → gold (Parquet + Hive)
-                                  │
-                ┌─────────────────┴──────────────────┐
-        Hive Metastore / HiveServer2        PostgreSQL (gold.*)
-                                                    │
-                                            Dashboard KPI
-        Điều phối toàn bộ: Apache Airflow
+        ├── Apache NiFi 1.25.0 ──► HDFS /raw/clickstream
+        └── PostgreSQL 15      ──► orders_raw / pipeline_audit / pipeline_summary
+                                          │
+                            HDFS (namenode:9000 + datanode)
+                                          │
+                      Apache Spark 3.5.3 (master + worker x N)
+                  Parquet (Snappy, partition) + đồng bộ JDBC 2 chiều
+                                          │
+                        ┌─────────────────┴─────────────────┐
+                Hive Metastore (9083)                PostgreSQL (pipeline_summary)
+                HiveServer2 (10000 / beeline)
+        Điều phối & phục hồi lỗi: Apache Airflow 2.9.3 (LocalExecutor)
 ```
 
-Chi tiết + quyết định thiết kế: [`docs/architecture.md`](docs/architecture.md).
+Chi tiết kiến trúc & nguyên tắc vận hành: [`docs/architecture.md`](docs/architecture.md).
 
 ---
 
 ## 3. Yêu cầu môi trường
 
-- Docker Desktop (WSL2 backend) đang chạy, cấp **≥ 10 GB RAM** cho WSL2.
+- Docker Desktop (WSL2 backend) đang chạy, cấp **≥ 10 GB RAM** cho WSL2 (khuyến nghị 10–12 GB).
 - Docker Compose v2 (`docker compose version`).
 - Git (khuyến nghị).
-- Dữ liệu nguồn (không commit):
+- Dữ liệu workload (không commit):
   - `data/2019-Oct.csv` — file gốc
   - `data/orders.csv` — sinh bởi `python scripts/prepare.py`
   - `data/logs/clickstream_*.log` — sinh bởi `python scripts/prepare.py`
+- JDBC driver cho Spark: đặt `postgresql-42.7.14.jar` trong `spark/jars/` (được mount vào `/opt/spark-apps/jars/postgresql-42.7.14.jar`).
 
 > Nếu chưa có `orders.csv` / `logs/`, chạy `python scripts/prepare.py` trước.
 
@@ -112,20 +111,29 @@ BigLearning/
 ├── docker-compose.yml
 ├── .env.example
 ├── .gitignore
+├── Makefile
 ├── hadoop.env
 ├── hadoop_conf/            # core-site.xml, hdfs-site.xml dùng chung
-├── dags/                   # Airflow DAG (Phase 3)
-├── postgres/init/          # DDL khởi tạo (Phase 1)
+├── nifi/
+│   └── templates/          # Template flow NiFi (Phase 1)
+├── postgres/init/          # DDL khởi tạo orders_raw, pipeline_audit, pipeline_summary (Phase 1)
+├── hive/init/              # DDL database Hive (Phase 2)
+├── spark/
+│   ├── conf/               # spark-defaults.conf (Phase 2)
+│   ├── jars/               # postgresql-42.7.14.jar (không commit)
+│   └── jobs/               # smoke_test.py và các Spark job (Phase 2)
+├── airflow/                # Dockerfile, requirements.txt cho LocalExecutor (Phase 3)
+├── dags/                   # Airflow DAG bigdata_ops_pipeline.py (Phase 3)
 ├── scripts/
-│   ├── prepare.py          # tách dữ liệu nguồn
+│   ├── prepare.py          # tách dữ liệu workload
 │   └── dev.ps1             # lệnh tắt cho Windows
 ├── docs/
 │   ├── HUONG_DAN_CHAY.md   # hướng dẫn chạy từng bước
 │   ├── KE_HOACH_XAY_DUNG.md
+│   ├── PHAN_CHIA_CONG_VIEC.md
 │   ├── architecture.md
 │   ├── runbook.md
 │   └── data_dictionary.md
-├── Makefile
 └── data/                   # KHÔNG commit dữ liệu lớn
 ```
 
@@ -138,7 +146,8 @@ docker compose ps                          # trạng thái + health
 docker compose logs -f spark-master        # log 1 service
 docker compose exec namenode hdfs dfs -ls / # duyệt HDFS
 docker compose exec postgres-db psql -U admin -d ecommerce
-docker compose exec spark-master spark-submit --version
+docker compose exec spark-master /opt/spark/bin/spark-submit --version
+docker compose up -d --scale spark-worker=2 # mở rộng thêm worker Spark
 docker compose down                        # dừng, giữ dữ liệu
 docker compose down -v                     # XÓA toàn bộ volume (reset sạch)
 ```
@@ -147,10 +156,9 @@ docker compose down -v                     # XÓA toàn bộ volume (reset sạc
 
 ## 8. Lưu ý
 
-- Dữ liệu nguồn ~3.45 GB đặt trong `./data` (bind mount). Trên Windows, I/O qua bind mount chậm;
-  nếu ingest quá lâu, copy log vào volume nội bộ trước (xem runbook).
+- Dữ liệu workload ~3.45 GB đặt trong `./data` (bind mount). Trên Windows, I/O qua bind mount chậm; nếu ingest quá lâu, có thể copy log vào volume nội bộ trước hoặc dùng `max_valid_rows` trong `scripts/prepare.py` khi test luồng.
 - `Hive 2.3.2 ↔ Spark 3.5.3`: **đã kiểm chứng tương thích** ngày 23/11/2026 (xem mục 9).
-- Không commit `.env`, `data/*.csv`, `data/logs`, file jar.
+- Không commit `.env`, `data/*.csv`, `data/logs`, file `*.jar`.
 
 ## 9. Kết quả kiểm chứng Phase 0 (23/11/2026)
 

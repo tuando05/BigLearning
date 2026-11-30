@@ -1,94 +1,98 @@
-# Từ điển dữ liệu
+# Đặc tả Workload kiểm tải & Cấu trúc lưu trữ kỹ thuật
 
-## 1. Nguồn: `data/2019-Oct.csv`
+> Tài liệu mô tả cấu trúc tối thiểu của dữ liệu kiểm tải (`2019-Oct.csv`) và các bảng/đường dẫn kỹ thuật phục vụ triển khai lưu trữ, đồng bộ JDBC và kiểm chứng vận hành hệ thống.
 
-| Cột | Kiểu | Mô tả | Ghi chú |
+---
+
+## 1. Workload nguồn (`data/2019-Oct.csv`)
+
+| Cột | Kiểu | Mô tả | Ghi chú kỹ thuật |
 |---|---|---|---|
-| `event_time` | string → timestamp | Thời điểm sự kiện, dạng `2019-10-01 00:00:00 UTC` | Bỏ hậu tố ` UTC` khi parse |
-| `event_type` | string | `view`, `cart`, `purchase` (và có thể `remove_from_cart`) | Khóa phân loại hành vi |
+| `event_time` | string → timestamp | Thời điểm sự kiện, dạng `2019-10-01 00:00:00 UTC` | Bỏ hậu tố ` UTC` khi parse sang timestamp |
+| `event_type` | string | `view`, `cart`, `purchase` (hoặc `remove_from_cart`) | Dùng phân luồng nguồn |
 | `product_id` | bigint | Mã sản phẩm | |
 | `category_id` | bigint | Mã ngành hàng | |
-| `category_code` | string | Đường dẫn ngành hàng, vd `electronics.smartphone` | Có thể rỗng |
-| `brand` | string | Nhãn hiệu | Có thể rỗng |
+| `category_code` | string | Chuỗi ngành hàng | |
+| `brand` | string | Nhãn hiệu | |
 | `price` | double | Giá tại thời điểm sự kiện | |
 | `user_id` | bigint | Mã người dùng | |
 | `user_session` | string (UUID) | Mã phiên | |
 
-**Đặc điểm dữ liệu sau `prepare.py`:**
-- `orders.csv`: các dòng `event_type=purchase`, **có header**, ~549.5k dòng, 80 MB.
-- `data/logs/clickstream_*.log`: các dòng còn lại, **KHÔNG có header**, 27 file, ~3.45 GB.
-- `prepare.py` loại bỏ dòng thiếu cột hoặc có bất kỳ trường rỗng (kể cả `brand`/`category_code`).
+**Đặc điểm dữ liệu sau [`scripts/prepare.py`](../scripts/prepare.py):**
+- `data/orders.csv`: các dòng `event_type=purchase`, **CÓ header**, ~549.5k dòng (~80 MB).
+- `data/logs/clickstream_*.log`: các dòng còn lại, **KHÔNG có header**, 27 file (~3.45 GB, 1 triệu dòng/file).
+- `prepare.py` đã lọc bỏ các dòng thiếu cột hoặc có trường rỗng; hỗ trợ đặt `max_valid_rows` để tạo bộ mẫu nhỏ khi kiểm thử nhanh.
 
-> Vì log không có header, Spark **bắt buộc** khai báo schema tường minh và không dùng `header=true`.
+> **Lưu ý bắt buộc:** Vì file `.log` không có header, Spark phải khai báo `StructType` tường minh và **không** dùng `header=true`.
 
-## 2. Nguồn: PostgreSQL `ecommerce.orders_raw`
+---
 
-Schema dự kiến (chốt ở Phase 1, file `postgres/init/01_schema.sql`):
+## 2. Cơ sở dữ liệu PostgreSQL (`ecommerce`)
+
+Định nghĩa trong `postgres/init/01_schema.sql` (Phase 1):
+
+### 2.1. `public.orders_raw` (nguồn cấu trúc cho Spark JDBC)
 
 | Cột | Kiểu | Ghi chú |
 |---|---|---|
 | `event_time` | timestamptz | |
-| `event_type` | text | luôn là `purchase` |
+| `event_type` | text | |
 | `product_id` | bigint | |
 | `category_id` | bigint | |
-| `category_code` | text | nullable |
-| `brand` | text | nullable |
+| `category_code` | text | |
+| `brand` | text | |
 | `price` | numeric(12,2) | |
 | `user_id` | bigint | |
 | `user_session` | text | |
-| `ingested_at` | timestamptz | default now() |
+| `ingested_at` | timestamptz | `DEFAULT now()` |
 
-Bảng phụ:
-- `etl_audit(run_id, layer, table_name, rows_in, rows_out, started_at, finished_at, status, note)`
+### 2.2. `public.pipeline_audit` (nhật ký vận hành hệ thống)
 
-## 3. Bronze `bronze.events`
-
-Giữ nguyên cột nguồn + metadata:
-
-| Cột thêm | Kiểu | Mô tả |
-|---|---|---|
-| `ingest_ts` | timestamp | Thời điểm Spark đọc |
-| `source_file` | string | Tên file log gốc |
-| `event_date` | date | Dẫn xuất từ `event_time`, dùng làm partition |
-
-Định dạng: Parquet, partition `event_date`.
-
-## 4. Silver `silver.fact_events`
+Dùng chung cho script đối soát lưu trữ (`verify_storage.py`) và Airflow DAG (`bigdata_ops_pipeline.py`):
 
 | Cột | Kiểu | Mô tả |
 |---|---|---|
-| `event_time` | timestamp | Đã bỏ ` UTC` |
-| `event_date` | date | partition |
-| `event_type` | string | `view` / `cart` / `purchase` / khác |
-| `product_id` | bigint | |
-| `category_id` | bigint | |
-| `category_code` | string | |
-| `category_l1` | string | phần tử 1 của `category_code` |
-| `category_l2` | string | phần tử 2 |
-| `category_l3` | string | phần tử 3 |
-| `brand` | string | lowercase, trim |
-| `price` | double | > 0 |
-| `user_id` | bigint | |
-| `user_session` | string | |
-| `is_purchase` | boolean | `event_type = 'purchase'` |
+| `id` | serial / bigserial | Khóa chính tự tăng |
+| `run_id` | text | ID lần chạy (Airflow `run_id` hoặc manual run) |
+| `stage` | text | Tên bước (`ingest_verify`, `raw_to_parquet`, `sync_postgres`, `distributed_summary`, ...) |
+| `target` | text | Đường dẫn HDFS hoặc tên bảng đích |
+| `rows_in` | bigint | Số bản ghi đầu vào (nếu có) |
+| `rows_out` | bigint | Số bản ghi đầu ra / kiểm đếm |
+| `duration_sec` | double precision | Thời gian xử lý (giây) |
+| `status` | text | `SUCCESS` / `FAILED` |
+| `note` | text | Ghi chú dung lượng, số file, hoặc thông điệp lỗi |
+| `created_at` | timestamptz | `DEFAULT now()` |
 
-Khóa dedupe: `(user_session, product_id, event_time, event_type)`.
+### 2.3. `public.pipeline_summary` (đối soát ghi ngược JDBC từ Spark)
 
-`silver.dim_product`: `product_id, category_id, category_code, brand, last_price, last_seen`.
-
-## 5. Gold (PostgreSQL schema `gold`)
-
-| Bảng | Cột chính | Grain |
+| Cột | Kiểu | Mô tả |
 |---|---|---|
-| `revenue_by_day` | `event_date, orders, revenue, avg_order_value, users` | ngày |
-| `funnel_by_category` | `category_l1, views, carts, purchases, view_to_cart_rate, cart_to_purchase_rate, view_to_purchase_rate` | ngành hàng |
-| `top_products` | `product_id, brand, category_l1, purchases, revenue, rank` | sản phẩm |
-| `session_stats` | `event_date, sessions, events, avg_events_per_session, sessions_with_purchase, conversion_rate` | ngày |
-| `brand_performance` | `brand, views, purchases, revenue, conversion_rate` | brand |
+| `event_date` | date | Ngày sự kiện |
+| `event_type` | text | Loại sự kiện |
+| `event_count` | bigint | Tổng số sự kiện |
+| `total_amount` | numeric(16,2) | Tổng `price` theo nhóm |
+| `updated_at` | timestamptz | Thời điểm Spark cập nhật |
 
-## 6. Quy ước
+---
 
-- Thời gian lưu UTC; dashboard hiển thị theo timezone cấu hình.
-- `price` là giá tại thời điểm sự kiện, **không** phải giá niêm yết hiện tại.
-- Doanh thu chỉ tính trên `event_type = 'purchase'`.
-- Không có khóa ngoại cứng giữa các lớp; ràng buộc chất lượng kiểm soát bằng task `data_quality`.
+## 3. Lưu trữ phân tán HDFS & Hive Catalog (`bigdata.*`)
+
+### 3.1. Raw Zone — `/raw/clickstream/`
+- Định dạng: CSV log gốc (không header), do Apache NiFi đẩy trực tiếp từ `data/logs/`.
+- Dùng để kiểm chứng khả năng ingest, dung lượng thô và số lượng block HDFS.
+
+### 3.2. Warehouse Zone — Parquet nén Snappy & Hive Tables
+
+| Bảng Hive | Đường dẫn HDFS | Định dạng & Partition | Nguồn & Mục đích kỹ thuật |
+|---|---|---|---|
+| `bigdata.clickstream_events` | `/warehouse/clickstream_parquet/` | Parquet (Snappy), partition `event_date` | Chuyển đổi 3.45 GB CSV sang định dạng cột nén, tối ưu dung lượng & tốc độ đọc |
+| `bigdata.orders` | `/warehouse/orders_parquet/` | Parquet (Snappy) | Đồng bộ dữ liệu từ PostgreSQL `orders_raw` qua JDBC vào HDFS/Hive |
+| `bigdata.daily_summary` | `/warehouse/daily_summary/` | Parquet (Snappy) | Kết quả tổng hợp phân tán theo `(event_date, event_type)`, dùng đối soát với `pipeline_summary` |
+
+---
+
+## 4. Quy ước kỹ thuật
+
+- **Tương thích Spark 3.5.3 ↔ Hive 2.3.2**: Đặt `spark.sql.parquet.outputTimestampType=INT96` khi ghi Parquet từ Spark để HiveServer2 (`beeline`) đọc chuẩn kiểu `timestamp`.
+- **Idempotency**: Bật `spark.sql.sources.partitionOverwriteMode=dynamic` trên Spark và dùng cơ chế `overwrite` / `truncate` an toàn khi ghi `pipeline_summary`.
+- **Múi giờ**: Mọi timestamp lưu theo UTC.

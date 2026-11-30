@@ -48,7 +48,7 @@ docker compose down -v               # xóa container + volume (reset sạch)
 docker compose up -d --scale spark-worker=2   # scale worker
 ```
 
-Reset sạch rồi dựng lại (bài test bắt buộc ở Phase 5):
+Reset sạch rồi dựng lại (bài test bắt buộc ở Phase 4):
 
 ```powershell
 docker compose down -v
@@ -140,6 +140,17 @@ docker compose logs --tail=100 hive-metastore
 - Đặt `spark.driver.host=airflow`, `spark.driver.bindAddress=0.0.0.0`,
   `spark.driver.port` cố định và mở dải `spark.blockManager.port`.
 - Đơn giản hơn: chạy `spark-submit` trong `spark-master` bằng `docker exec` (client mode).
+
+### 4.13. Spark báo `ClassNotFoundException: org.postgresql.Driver`
+- Nguyên nhân: thiếu JDBC driver hoặc truyền sai đường dẫn `--jars` khi `spark-submit`.
+- Kiểm tra file bên trong container Spark:
+  `docker compose exec spark-master ls -l /opt/spark-apps/jars/postgresql-42.7.14.jar`
+- Nếu chưa có, copy `data/postgresql-42.7.14.jar` sang `spark/jars/postgresql-42.7.14.jar` và truyền `--jars /opt/spark-apps/jars/postgresql-42.7.14.jar` khi chạy `spark-submit`.
+
+### 4.14. Airflow không gọi được `docker exec` qua `/var/run/docker.sock`
+- Nguyên nhân: image Airflow mặc định chưa cài `docker` CLI hoặc user `airflow` (UID 50000) thiếu quyền truy cập socket `/var/run/docker.sock`.
+- Kiểm tra trong `airflow/Dockerfile` đã cài `docker-ce-cli` (hoặc dùng `apache-airflow-providers-docker`) và cấp quyền/group socket phù hợp.
+- Kiểm tra nhanh từ container Airflow: `docker compose exec airflow docker ps`.
 
 ## 5. Sao lưu / khôi phục
 
